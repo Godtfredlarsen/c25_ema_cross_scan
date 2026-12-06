@@ -90,6 +90,9 @@ FAST = 20
 SLOW = 50
 LOOKBACK_DAYS = 3   # vis kryds fra de seneste N handelsdage (inkl. i dag)
 
+BENCH = "^OMXC25"   # C25-indekset på Yahoo Finance
+REL_DAYS = 63       # ca. 3 måneders handelsdage (21 = 1 md, 126 = 6 md)
+
 EMAIL = "mgl@godtfredlarsen.com"
 TO_EMAIL = "mgl@godtfredlarsen.com"
 SMTP_HOST = "send.one.com"
@@ -102,10 +105,10 @@ EMPTY_BULL = "Ingen aktier har EMA20 over EMA50"
 # ---------- Datahentning ----------
 
 def download_all():
-    """Hent alle tickers i ét kald (undgår rate limiting)."""
+    """Hent alle tickers (inkl. C25-indekset) i ét kald (undgår rate limiting)."""
     try:
         return yf.download(
-            list(TICKERS.values()),
+            list(TICKERS.values()) + [BENCH],
             period="1y",
             interval="1d",
             auto_adjust=True,
@@ -143,6 +146,17 @@ def prices_individual(ticker):
         return None
 
 
+def period_return(close, days=REL_DAYS):
+    """Afkast i % over de seneste N handelsdage, eller None hvis for få data."""
+    if close is None or len(close) <= days:
+        return None
+    return (float(close.iloc[-1]) / float(close.iloc[-1 - days]) - 1) * 100
+
+
+def fmt_rel(value):
+    return "-" if value is None else f"{value:+.2f}%"
+
+
 # ---------- Selve scanningen ----------
 
 def scan():
@@ -154,6 +168,15 @@ def scan():
 
     print(f"Starter EMA{FAST}/{SLOW} scan...")
     batch = download_all()
+
+    # C25-afkast over perioden
+    bench_close = prices_from_batch(batch, BENCH)
+    if bench_close is None:
+        time.sleep(1)
+        bench_close = prices_individual(BENCH)
+    bench_ret = period_return(bench_close)
+    if bench_ret is None:
+        print("ADVARSEL: Kunne ikke hente C25, kolonnen 'vs C25' bliver tom")
 
     for company, ticker in TICKERS.items():
         try:
@@ -189,6 +212,14 @@ def scan():
                 else:
                     break
 
+            # Relativ performance vs. C25 (procentpoint)
+            stock_ret = period_return(close)
+            rel = (
+                stock_ret - bench_ret
+                if (stock_ret is not None and bench_ret is not None)
+                else None
+            )
+
             row = {
                 "Aktie": company,
                 "Ticker": ticker,
@@ -198,6 +229,7 @@ def scan():
                 "Forskel %": (fast_today / slow_today - 1) * 100,
                 "Dage": days_in_state,
                 "Siden kryds": days_in_state - 1,   # 0 = i dag
+                "vs C25": rel,
             }
 
             ok_count += 1
@@ -236,14 +268,15 @@ def text_table(rows, empty_msg, days_label="Dage", days_key="Dage"):
 
     header = (
         f"{'Aktie':<28}{'Ticker':<14}"
-        f"{'Kurs':>10}{'EMA20':>10}{'EMA50':>10}{'Forskel':>10}{days_label:>12}"
+        f"{'Kurs':>10}{'EMA20':>10}{'EMA50':>10}{'Forskel':>10}"
+        f"{'vs C25':>10}{days_label:>12}"
     )
     out = [header, "-" * len(header)]
     for r in sort_rows(rows, days_key):
         out.append(
             f"{r['Aktie']:<28}{r['Ticker']:<14}"
             f"{r['Kurs']:>10.2f}{r['EMA20']:>10.2f}{r['EMA50']:>10.2f}"
-            f"{r['Forskel %']:>9.2f}%{r[days_key]:>12d}"
+            f"{r['Forskel %']:>9.2f}%{fmt_rel(r['vs C25']):>10}{r[days_key]:>12d}"
         )
     return "\n".join(out)
 
@@ -264,10 +297,13 @@ def html_table(rows, empty_msg, days_label="Dage", days_key="Dage"):
         f"<th {th.format(a='right')}>EMA20</th>"
         f"<th {th.format(a='right')}>EMA50</th>"
         f"<th {th.format(a='right')}>Forskel</th>"
+        f"<th {th.format(a='right')}>vs C25 ({REL_DAYS}d)</th>"
         f"<th {th.format(a='right')}>{escape(days_label)}</th>"
         "</tr>"
     )
     for r in sort_rows(rows, days_key):
+        rel = r["vs C25"]
+        color = "#888" if rel is None else ("#0a7d2c" if rel >= 0 else "#b00020")
         out.append(
             "<tr>"
             f"<td {td.format(a='left')}>{escape(r['Aktie'])}</td>"
@@ -276,6 +312,8 @@ def html_table(rows, empty_msg, days_label="Dage", days_key="Dage"):
             f"<td {td.format(a='right')}>{r['EMA20']:.2f}</td>"
             f"<td {td.format(a='right')}>{r['EMA50']:.2f}</td>"
             f"<td {td.format(a='right')}>{r['Forskel %']:.2f}%</td>"
+            f"<td style='text-align:right;padding:6px 12px;border-bottom:1px solid #ddd;"
+            f"color:{color};'>{fmt_rel(rel)}</td>"
             f"<td {td.format(a='right')}>{r[days_key]}</td>"
             "</tr>"
         )
@@ -314,9 +352,13 @@ def build_report(result, today):
         )
 
     title = f"EMA{FAST}/{SLOW} Scan - {today}"
+    rel_note = (
+        f"vs C25 = aktiens afkast minus C25-indeksets afkast de seneste "
+        f"{REL_DAYS} handelsdage (procentpoint)"
+    )
 
     # Tekst-version
-    report = [title, status_line]
+    report = [title, status_line, rel_note]
     if warnings:
         report += [""] + warnings
     report += [
@@ -338,6 +380,7 @@ def build_report(result, today):
         "<html><body>",
         f"<h2>{escape(title)}</h2>",
         f"<p>{escape(status_line)}</p>",
+        f"<p style='color:#666;font-size:12px;'>{escape(rel_note)}</p>",
     ]
     for w in warnings:
         html_parts.append(f"<p style='color:#b00020;font-weight:bold;'>{escape(w)}</p>")
