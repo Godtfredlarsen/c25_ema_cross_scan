@@ -98,8 +98,8 @@ TO_EMAIL = "mgl@godtfredlarsen.com"
 SMTP_HOST = "send.one.com"
 SMTP_PORT = 587
 
-EMPTY_GOLDEN = f"Ingen aktier har krydset EMA20 op over EMA50 de seneste {LOOKBACK_DAYS} handelsdage"
-EMPTY_BULL = "Ingen aktier har EMA20 over EMA50"
+EMPTY_GOLDEN = f"Ingen aktier har lukket op over EMA{SLOW} de seneste {LOOKBACK_DAYS} handelsdage"
+EMPTY_BULL = f"Ingen aktier lukker over EMA{SLOW}"
 
 
 # ---------- Datahentning ----------
@@ -161,7 +161,7 @@ def fmt_rel(value):
 
 def scan():
     golden_today = []
-    bullish = []      # EMA20 over EMA50 lige nu
+    bullish = []      # Lukkekurs over EMA50 lige nu
     errors = []
     last_dates = []
     ok_count = 0
@@ -201,10 +201,13 @@ def scan():
             fast_today = float(ema_fast.iloc[-1])
             slow_today = float(ema_slow.iloc[-1])
 
-            is_bull = fast_today > slow_today
+            last_close = float(close.iloc[-1])
 
-            # Antal handelsdage i træk med nuværende tilstand (over/under)
-            state = (ema_fast > ema_slow).values[::-1]
+            # Signal: lukkekurs over EMA50
+            is_bull = last_close > slow_today
+
+            # Antal handelsdage i træk med nuværende tilstand (lukker over/under EMA50)
+            state = (close > ema_slow).values[::-1]
             days_in_state = 0
             for s in state:
                 if s == is_bull:
@@ -223,10 +226,10 @@ def scan():
             row = {
                 "Aktie": company,
                 "Ticker": ticker,
-                "Kurs": float(close.iloc[-1]),
+                "Kurs": last_close,
                 "EMA20": fast_today,
                 "EMA50": slow_today,
-                "Forskel %": (fast_today / slow_today - 1) * 100,
+                "Forskel %": (last_close / slow_today - 1) * 100,   # kurs vs. EMA50
                 "Dage": days_in_state,
                 "Siden kryds": days_in_state - 1,   # 0 = i dag
                 "vs C25": rel,
@@ -237,7 +240,7 @@ def scan():
 
             if is_bull:
                 bullish.append(row)
-            # Krydset op inden for de seneste LOOKBACK_DAYS dage og stadig over
+            # Lukket op over EMA50 inden for de seneste LOOKBACK_DAYS dage og stadig over
             if is_bull and days_in_state <= LOOKBACK_DAYS:
                 golden_today.append(row)
 
@@ -256,7 +259,7 @@ def scan():
 # ---------- Formatering ----------
 
 def sort_rows(rows, days_key="Dage"):
-    """Kryds-listen: nyeste først. Øvrige: størst forskel mellem EMA20 og EMA50 øverst."""
+    """Signal-listen: nyeste først. Øvrige: størst afstand mellem kurs og EMA50 øverst."""
     if days_key == "Siden kryds":
         return sorted(rows, key=lambda r: (r["Siden kryds"], -r["Forskel %"]))
     return sorted(rows, key=lambda r: r["Forskel %"], reverse=True)
@@ -268,7 +271,7 @@ def text_table(rows, empty_msg, days_label="Dage", days_key="Dage"):
 
     header = (
         f"{'Aktie':<28}{'Ticker':<14}"
-        f"{'Kurs':>10}{'EMA20':>10}{'EMA50':>10}{'Forskel':>10}"
+        f"{'Kurs':>10}{'EMA20':>10}{'EMA50':>10}{'Kurs/EMA50':>11}"
         f"{'vs C25':>10}{days_label:>12}"
     )
     out = [header, "-" * len(header)]
@@ -276,7 +279,7 @@ def text_table(rows, empty_msg, days_label="Dage", days_key="Dage"):
         out.append(
             f"{r['Aktie']:<28}{r['Ticker']:<14}"
             f"{r['Kurs']:>10.2f}{r['EMA20']:>10.2f}{r['EMA50']:>10.2f}"
-            f"{r['Forskel %']:>9.2f}%{fmt_rel(r['vs C25']):>10}{r[days_key]:>12d}"
+            f"{r['Forskel %']:>10.2f}%{fmt_rel(r['vs C25']):>10}{r[days_key]:>12d}"
         )
     return "\n".join(out)
 
@@ -296,7 +299,7 @@ def html_table(rows, empty_msg, days_label="Dage", days_key="Dage"):
         f"<th {th.format(a='right')}>Kurs</th>"
         f"<th {th.format(a='right')}>EMA20</th>"
         f"<th {th.format(a='right')}>EMA50</th>"
-        f"<th {th.format(a='right')}>Forskel</th>"
+        f"<th {th.format(a='right')}>Kurs vs EMA50</th>"
         f"<th {th.format(a='right')}>vs C25 ({REL_DAYS}d)</th>"
         f"<th {th.format(a='right')}>{escape(days_label)}</th>"
         "</tr>"
@@ -351,7 +354,7 @@ def build_report(result, today):
             "Børsen har muligvis været lukket, så tallene er ikke nye."
         )
 
-    title = f"EMA{FAST}/{SLOW} Scan - {today}"
+    title = f"EMA{SLOW} Scan - {today}"
     rel_note = (
         f"vs C25 = aktiens afkast minus C25-indeksets afkast de seneste "
         f"{REL_DAYS} handelsdage (procentpoint)"
@@ -363,12 +366,12 @@ def build_report(result, today):
         report += [""] + warnings
     report += [
         "",
-        f"KRYDSET OP: EMA{FAST} OVER EMA{SLOW} (SENESTE {LOOKBACK_DAYS} DAGE)",
-        "=" * 54,
+        f"LUKKET OP OVER EMA{SLOW} (SENESTE {LOOKBACK_DAYS} DAGE)",
+        "=" * 44,
         text_table(golden, EMPTY_GOLDEN, "Dage siden", "Siden kryds"),
         "",
-        f"AKTIER MED EMA{FAST} OVER EMA{SLOW}",
-        "=" * 32,
+        f"AKTIER DER LUKKER OVER EMA{SLOW}",
+        "=" * 34,
         text_table(bullish, EMPTY_BULL, "Dage over"),
     ]
     if errors:
@@ -385,9 +388,9 @@ def build_report(result, today):
     for w in warnings:
         html_parts.append(f"<p style='color:#b00020;font-weight:bold;'>{escape(w)}</p>")
     html_parts += [
-        f"<h3>Krydset op: EMA{FAST} over EMA{SLOW} (seneste {LOOKBACK_DAYS} dage)</h3>",
+        f"<h3>Lukket op over EMA{SLOW} (seneste {LOOKBACK_DAYS} dage)</h3>",
         html_table(golden, EMPTY_GOLDEN, "Dage siden", "Siden kryds"),
-        f"<h3>Aktier med EMA{FAST} over EMA{SLOW}</h3>",
+        f"<h3>Aktier der lukker over EMA{SLOW}</h3>",
         html_table(bullish, EMPTY_BULL, "Dage over"),
     ]
     if errors:
@@ -397,10 +400,10 @@ def build_report(result, today):
     html_parts.append("</body></html>")
     body_html = "\n".join(html_parts)
 
-    subject = f"EMA{FAST}/{SLOW} Scan {today}"
+    subject = f"EMA{SLOW} Scan {today}"
     if golden:
         new_today = sum(1 for r in golden if r["Siden kryds"] == 0)
-        subject += f" | {len(golden)} kryds op ({new_today} i dag)"
+        subject += f" | {len(golden)} lukket over EMA{SLOW} ({new_today} i dag)"
     if too_many_errors:
         subject = "[DATAFEJL] " + subject
 
