@@ -67,6 +67,10 @@ MIN_DAYS = 60
 FAST = 20
 SLOW = 50
 
+# Aktien kommer på listen, når kursen lukker over EMA20 for N. dag i træk,
+# og forbliver på listen, så længe kursen bliver ved med at lukke over EMA20.
+CONFIRM_DAYS = 3
+
 BENCH = "^OMXC25"   # C25-indekset på Yahoo Finance
 REL_DAYS = 63       # ca. 3 måneders handelsdage (21 = 1 md, 126 = 6 md)
 
@@ -75,7 +79,10 @@ TO_EMAIL = "mgl@godtfredlarsen.com"
 SMTP_HOST = "send.one.com"
 SMTP_PORT = 587
 
-EMPTY_BULL = f"Ingen aktier har EMA{FAST} over EMA{SLOW} og kurs over EMA{FAST}"
+EMPTY_BULL = (
+    f"Ingen aktier har EMA{FAST} over EMA{SLOW} og mindst {CONFIRM_DAYS} "
+    f"lukninger i træk over EMA{FAST}"
+)
 
 
 # ---------- Datahentning ----------
@@ -147,7 +154,7 @@ def trailing_true(bool_series):
 # ---------- Selve scanningen ----------
 
 def scan():
-    bullish = []      # EMA20 over EMA50 og kurs over EMA20 lige nu
+    bullish = []      # EMA20 over EMA50 og mindst CONFIRM_DAYS lukninger over EMA20
     errors = []
     last_dates = []
     ok_count = 0
@@ -214,7 +221,7 @@ def scan():
             ok_count += 1
             last_dates.append(pd.Timestamp(close.index[-1]).date())
 
-            if ema_ok and days_above_fast >= 1:
+            if ema_ok and days_above_fast >= CONFIRM_DAYS:
                 bullish.append(row)
 
         except Exception as e:
@@ -322,140 +329,3 @@ def build_report(result, today):
     bullish = result["bullish"]
     errors = result["errors"]
     last_dates = result["last_dates"]
-    ok_count = result["ok_count"]
-
-    total = len(TICKERS)
-    latest_date = max(last_dates) if last_dates else None
-    status_line = f"Data hentet for {ok_count} af {total} aktier"
-    if latest_date:
-        status_line += f" | Seneste kursdato: {latest_date}"
-
-    warnings = []
-
-    too_many_errors = ok_count < total / 2
-    if too_many_errors:
-        warnings.append(
-            "ADVARSEL: Over halvdelen af aktierne fejlede. "
-            "Resultatet er IKKE retvisende."
-        )
-
-    # Børsen har sandsynligvis været lukket (helligdag), hvis seneste kursdato ikke er i dag
-    if latest_date and str(latest_date) != today:
-        warnings.append(
-            f"BEMÆRK: Seneste kursdato ({latest_date}) er ikke i dag ({today}). "
-            "Børsen har muligvis været lukket, så tallene er ikke nye."
-        )
-
-    title = f"EMA{FAST}/{SLOW} Scan - {today}"
-    rel_note = (
-        f"vs C25 = aktiens afkast minus C25-indeksets afkast de seneste "
-        f"{REL_DAYS} handelsdage (procentpoint)"
-    )
-    bull_title = f"Aktier med EMA{FAST} over EMA{SLOW} og kurs over EMA{FAST}"
-
-    # Tekst-version
-    report = [title, status_line, rel_note]
-    if warnings:
-        report += [""] + warnings
-    report += [
-        "",
-        bull_title.upper(),
-        "=" * len(bull_title),
-        text_table(bullish, EMPTY_BULL),
-    ]
-    if errors:
-        report += ["", "FEJL", "===="] + errors
-    body_text = "\n".join(report)
-
-    # HTML-version
-    html_parts = [
-        "<html><body>",
-        f"<h2>{escape(title)}</h2>",
-        f"<p>{escape(status_line)}</p>",
-        f"<p style='color:#666;font-size:12px;'>{escape(rel_note)}</p>",
-    ]
-    for w in warnings:
-        html_parts.append(f"<p style='color:#b00020;font-weight:bold;'>{escape(w)}</p>")
-    html_parts += [
-        f"<h3>{escape(bull_title)}</h3>",
-        html_table(bullish, EMPTY_BULL),
-    ]
-    if errors:
-        html_parts.append("<h3>Fejl</h3><ul>")
-        html_parts.extend(f"<li>{escape(e)}</li>" for e in errors)
-        html_parts.append("</ul>")
-    html_parts.append("</body></html>")
-    body_html = "\n".join(html_parts)
-
-    subject = f"EMA{FAST}/{SLOW} Scan {today} | {len(bullish)} aktier"
-    if too_many_errors:
-        subject = "[DATAFEJL] " + subject
-
-    return subject, body_text, body_html, too_many_errors
-
-
-# ---------- Send mail ----------
-
-def send_mail(subject, body_text, body_html):
-    password = os.environ.get("EMAIL_PASSWORD")
-    if not password:
-        raise ValueError("EMAIL_PASSWORD mangler")
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = EMAIL
-    msg["To"] = TO_EMAIL
-
-    # Den sidst tilføjede del foretrækkes af mailklienten
-    msg.attach(MIMEText(body_text, "plain", "utf-8"))
-    msg.attach(MIMEText(body_html, "html", "utf-8"))
-
-    try:
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as server:
-            server.starttls()
-            server.login(EMAIL, password)
-            server.sendmail(EMAIL, TO_EMAIL, msg.as_string())
-        print("MAIL SENDT ✅")
-    except Exception as e:
-        print("MAIL FEJL ❌")
-        print(str(e))
-        raise
-
-
-# ---------- Main ----------
-
-def main():
-    today = f"{datetime.now():%Y-%m-%d}"
-    failed = False
-
-    try:
-        result = scan()
-        subject, body_text, body_html, failed = build_report(result, today)
-    except Exception:
-        # Uventet fejl: send alligevel en mail, så du ved, at scanneren fejlede
-        tb = traceback.format_exc()
-        print(tb)
-        failed = True
-        subject = f"[SCRIPTFEJL] EMA{FAST}/{SLOW} Scan {today}"
-        body_text = (
-            f"EMA{FAST}/{SLOW} Scan - {today}\n\n"
-            "Scriptet fejlede uventet. Der er INGEN resultater i dag.\n\n"
-            f"{tb}"
-        )
-        body_html = (
-            f"<html><body><h2>EMA{FAST}/{SLOW} Scan - {today}</h2>"
-            "<p style='color:#b00020;font-weight:bold;'>"
-            "Scriptet fejlede uventet. Der er INGEN resultater i dag.</p>"
-            f"<pre>{escape(tb)}</pre></body></html>"
-        )
-
-    print(body_text)
-    send_mail(subject, body_text, body_html)
-
-    # Gør kørslen rød i GitHub, hvis dataene ikke var brugbare
-    if failed:
-        sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()
