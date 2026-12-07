@@ -61,38 +61,11 @@ TICKERS = {
     "Scandinavian Tobacco Group": "STG.CO",
     "Schouw & Co.": "SCHO.CO",
     "UIE Plc": "UIE.CO",
-#Midt Cap
-    "Gubra A/S": "GUBRA.CO",
-    "NTG A/S": "NTG.CO",
-    "InstallatørGruppen": "IG.CO",
-    "Matas A/S": "MATAS.CO",
-    "SJF Bank A/S": "SJF.CO",
-    "Skjern Bank A/S": "SKJE.CO",
-    "Better Collective": "BETCO-DKK.CO",
-    "SP Group A/S": "SPG.CO",
-    "Boozt AB": "BOOZT-DKK.CO",
-    "Solar A/S": "SOLAR-B.CO",
-    "cBrain A/S": "CBRAIN.CO",
-    "Trifork Group AG": "TRIFOR.CO",
-    "Brdr. A&O Johansen A/S B": "AOJ-B.CO",
-    "MT Højgaard Holding A/S": "MTHH.CO",
-    "Bang & Olufsen A/S": "BO.CO",
-    "Columbus A/S": "COLUM.CO",
-    "Lån og Spar Bank A/S": "LASP.CO",
-    "NNIT A/S": "NNIT.CO",
-    "Djursland Bank A/S": "DJUR.CO",
-    "H+H International A/S": "HH.CO",
-    "Danske Andelskassers Bank A/S": "DAB.CO",
 }
 
 MIN_DAYS = 60
 FAST = 20
 SLOW = 50
-
-# Signal: EMA20 > EMA50, og kursen har lukket over EMA20 N dage i træk.
-# Signaldagen er den dag, hvor kursen lukker over EMA20 for N. gang i træk.
-CONFIRM_DAYS = 3
-LOOKBACK_DAYS = 3   # vis signaler fra de seneste N handelsdage (inkl. i dag)
 
 BENCH = "^OMXC25"   # C25-indekset på Yahoo Finance
 REL_DAYS = 63       # ca. 3 måneders handelsdage (21 = 1 md, 126 = 6 md)
@@ -102,10 +75,6 @@ TO_EMAIL = "mgl@godtfredlarsen.com"
 SMTP_HOST = "send.one.com"
 SMTP_PORT = 587
 
-EMPTY_SIGNAL = (
-    f"Ingen aktier har fået signal de seneste {LOOKBACK_DAYS} handelsdage "
-    f"(EMA{FAST} over EMA{SLOW} og {CONFIRM_DAYS}. lukning over EMA{FAST})"
-)
 EMPTY_BULL = f"Ingen aktier har EMA{FAST} over EMA{SLOW} og kurs over EMA{FAST}"
 
 
@@ -178,7 +147,6 @@ def trailing_true(bool_series):
 # ---------- Selve scanningen ----------
 
 def scan():
-    signals = []      # signal inden for de seneste LOOKBACK_DAYS dage
     bullish = []      # EMA20 over EMA50 og kurs over EMA20 lige nu
     errors = []
     last_dates = []
@@ -222,10 +190,8 @@ def scan():
 
             # Antal handelsdage i træk med kurs over EMA20
             days_above_fast = trailing_true(close > ema_fast)
-            # Antal handelsdage i træk med EMA20 over EMA50
-            days_fast_over_slow = trailing_true(ema_fast > ema_slow)
 
-            ema_ok = days_fast_over_slow > 0
+            ema_ok = fast_today > slow_today
 
             # Relativ performance vs. C25 (procentpoint)
             stock_ret = period_return(close)
@@ -235,20 +201,14 @@ def scan():
                 else None
             )
 
-            # Dage siden signal: 0 = signalet kom i dag (3. lukning over EMA20)
-            since_signal = days_above_fast - CONFIRM_DAYS
-
             row = {
                 "Aktie": company,
-                "Ticker": ticker,
                 "Kurs": last_close,
                 "EMA20": fast_today,
                 "EMA50": slow_today,
                 "Afst %": (last_close / fast_today - 1) * 100,   # kurs vs. EMA20
                 "vs C25": rel,
-                "Siden signal": since_signal,
                 "Dage over EMA20": days_above_fast,
-                "Dage EMA20>50": days_fast_over_slow,
             }
 
             ok_count += 1
@@ -256,14 +216,11 @@ def scan():
 
             if ema_ok and days_above_fast >= 1:
                 bullish.append(row)
-            if ema_ok and 0 <= since_signal < LOOKBACK_DAYS:
-                signals.append(row)
 
         except Exception as e:
             errors.append(f"{company} ({ticker}): {e}")
 
     return {
-        "signals": signals,
         "bullish": bullish,
         "errors": errors,
         "last_dates": last_dates,
@@ -273,29 +230,22 @@ def scan():
 
 # ---------- Formatering ----------
 
-def sort_rows(rows, top):
-    """Signal-listen: nyeste først. Øvrige: størst afstand mellem kurs og EMA20 øverst."""
-    if top:
-        return sorted(rows, key=lambda r: (r["Siden signal"], -r["Afst %"]))
+def sort_rows(rows):
+    """Størst afstand mellem kurs og EMA20 øverst."""
     return sorted(rows, key=lambda r: r["Afst %"], reverse=True)
 
 
-def columns(top):
+def columns():
     """(overskrift, nøgle, type): l=tekst, n=tal, p=procent, r=relativ, i=heltal."""
-    cols = [
+    return [
         ("Aktie", "Aktie", "l"),
-        ("Ticker", "Ticker", "l"),
         ("Kurs", "Kurs", "n"),
         (f"EMA{FAST}", "EMA20", "n"),
         (f"EMA{SLOW}", "EMA50", "n"),
         (f"Kurs vs EMA{FAST}", "Afst %", "p"),
         (f"vs C25 ({REL_DAYS}d)", "vs C25", "r"),
+        (f"Dage over EMA{FAST}", "Dage over EMA20", "i"),
     ]
-    if top:
-        cols.append(("Dage siden signal", "Siden signal", "i"))
-    cols.append((f"Dage over EMA{FAST}", "Dage over EMA20", "i"))
-    cols.append((f"Dage EMA{FAST}>{SLOW}", "Dage EMA20>50", "i"))
-    return cols
 
 
 def fmt_val(kind, value):
@@ -310,17 +260,15 @@ def fmt_val(kind, value):
     return str(value)
 
 
-def text_table(rows, empty_msg, top):
+def text_table(rows, empty_msg):
     if not rows:
         return empty_msg
 
-    cols = columns(top)
+    cols = columns()
     widths = []
     for label, key, kind in cols:
         if key == "Aktie":
             widths.append(28)
-        elif key == "Ticker":
-            widths.append(14)
         else:
             widths.append(max(len(label) + 2, 10))
 
@@ -332,19 +280,19 @@ def text_table(rows, empty_msg, top):
 
     header = line([c[0] for c in cols])
     out = [header, "-" * len(header)]
-    for r in sort_rows(rows, top):
+    for r in sort_rows(rows):
         out.append(line([fmt_val(kind, r[key]) for _, key, kind in cols]))
     return "\n".join(out)
 
 
-def html_table(rows, empty_msg, top):
+def html_table(rows, empty_msg):
     if not rows:
         return f"<p>{escape(empty_msg)}</p>"
 
     th = "style='text-align:{a};padding:6px 12px;border-bottom:2px solid #333;background:#f2f2f2;'"
     td = "style='text-align:{a};padding:6px 12px;border-bottom:1px solid #ddd;{extra}'"
 
-    cols = columns(top)
+    cols = columns()
     out = ["<table style='border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px;'>"]
     head = "".join(
         f"<th {th.format(a='left' if kind == 'l' else 'right')}>{escape(label)}</th>"
@@ -352,7 +300,7 @@ def html_table(rows, empty_msg, top):
     )
     out.append(f"<tr>{head}</tr>")
 
-    for r in sort_rows(rows, top):
+    for r in sort_rows(rows):
         cells = []
         for _, key, kind in cols:
             align = "left" if kind == "l" else "right"
@@ -371,7 +319,6 @@ def html_table(rows, empty_msg, top):
 
 def build_report(result, today):
     """Returnerer (emne, tekst, html, data_er_ugyldige)."""
-    signals = result["signals"]
     bullish = result["bullish"]
     errors = result["errors"]
     last_dates = result["last_dates"]
@@ -400,31 +347,21 @@ def build_report(result, today):
         )
 
     title = f"EMA{FAST}/{SLOW} Scan - {today}"
-    rule_note = (
-        f"Signal: EMA{FAST} over EMA{SLOW}, og kursen lukker over EMA{FAST} for "
-        f"{CONFIRM_DAYS}. dag i træk. Dage siden signal: 0 = signalet kom i dag."
-    )
     rel_note = (
         f"vs C25 = aktiens afkast minus C25-indeksets afkast de seneste "
         f"{REL_DAYS} handelsdage (procentpoint)"
     )
-
-    sig_title = f"Signal: {CONFIRM_DAYS}. lukning over EMA{FAST} (seneste {LOOKBACK_DAYS} dage)"
     bull_title = f"Aktier med EMA{FAST} over EMA{SLOW} og kurs over EMA{FAST}"
 
     # Tekst-version
-    report = [title, status_line, rule_note, rel_note]
+    report = [title, status_line, rel_note]
     if warnings:
         report += [""] + warnings
     report += [
         "",
-        sig_title.upper(),
-        "=" * len(sig_title),
-        text_table(signals, EMPTY_SIGNAL, top=True),
-        "",
         bull_title.upper(),
         "=" * len(bull_title),
-        text_table(bullish, EMPTY_BULL, top=False),
+        text_table(bullish, EMPTY_BULL),
     ]
     if errors:
         report += ["", "FEJL", "===="] + errors
@@ -435,15 +372,13 @@ def build_report(result, today):
         "<html><body>",
         f"<h2>{escape(title)}</h2>",
         f"<p>{escape(status_line)}</p>",
-        f"<p style='color:#666;font-size:12px;'>{escape(rule_note)}<br>{escape(rel_note)}</p>",
+        f"<p style='color:#666;font-size:12px;'>{escape(rel_note)}</p>",
     ]
     for w in warnings:
         html_parts.append(f"<p style='color:#b00020;font-weight:bold;'>{escape(w)}</p>")
     html_parts += [
-        f"<h3>{escape(sig_title)}</h3>",
-        html_table(signals, EMPTY_SIGNAL, top=True),
         f"<h3>{escape(bull_title)}</h3>",
-        html_table(bullish, EMPTY_BULL, top=False),
+        html_table(bullish, EMPTY_BULL),
     ]
     if errors:
         html_parts.append("<h3>Fejl</h3><ul>")
@@ -452,10 +387,7 @@ def build_report(result, today):
     html_parts.append("</body></html>")
     body_html = "\n".join(html_parts)
 
-    subject = f"EMA{FAST}/{SLOW} Scan {today}"
-    if signals:
-        new_today = sum(1 for r in signals if r["Siden signal"] == 0)
-        subject += f" | {len(signals)} signal ({new_today} i dag)"
+    subject = f"EMA{FAST}/{SLOW} Scan {today} | {len(bullish)} aktier"
     if too_many_errors:
         subject = "[DATAFEJL] " + subject
 
